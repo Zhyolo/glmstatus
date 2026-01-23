@@ -51,6 +51,8 @@ const COLOR_INFO: &str = "\x1b[38;2;150;150;180m";       // 灰蓝 - 分隔符
 struct StatusInput {
     model: Option<ModelInfo>,
     workspace: Option<WorkspaceInfo>,
+    #[serde(default)]
+    context_window: Option<ContextWindow>,
     #[serde(flatten)]
     _other: serde_json::Value,
 }
@@ -59,6 +61,30 @@ struct StatusInput {
 struct ModelInfo {
     _id: Option<String>,
     display_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CurrentUsage {
+    #[serde(default)]
+    input_tokens: u64,
+    #[serde(default)]
+    output_tokens: u64,
+    #[serde(default)]
+    cache_creation_input_tokens: u64,
+    #[serde(default)]
+    cache_read_input_tokens: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct ContextWindow {
+    #[serde(default)]
+    current_usage: Option<CurrentUsage>,
+    #[serde(default)]
+    context_window_size: u64,
+    #[serde(default)]
+    _total_input_tokens: Option<u64>,
+    #[serde(default)]
+    _total_output_tokens: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -110,6 +136,61 @@ fn format_tokens(tokens: f64) -> String {
     } else {
         format!("{:.0}", tokens)
     }
+}
+
+// 计算上下文窗口使用信息
+fn calculate_context_usage(context_window: &ContextWindow) -> Option<(UsageInfo, u64)> {
+    let current = context_window.current_usage.as_ref()?;
+
+    // 总使用量 = input + cache_creation + cache_read + output
+    let total_used = current.input_tokens
+        + current.cache_creation_input_tokens
+        + current.cache_read_input_tokens
+        + current.output_tokens;
+
+    let window_size = context_window.context_window_size;
+
+    if window_size == 0 {
+        return None;
+    }
+
+    let percentage = (total_used as f64 / window_size as f64) * 100.0;
+
+    Some((UsageInfo {
+        total_tokens: total_used as f64,
+        percentage,
+    }, window_size))
+}
+
+// 创建上下文窗口进度条可视化（详细型）
+fn create_context_visual(info: &(UsageInfo, u64)) -> String {
+    let (usage_info, window_size) = info;
+    let width: usize = 15;
+    let filled = (usage_info.percentage / 100.0 * width as f64).round() as usize;
+    let empty = width.saturating_sub(filled);
+
+    let color = if usage_info.percentage >= 90.0 {
+        COLOR_DANGER
+    } else if usage_info.percentage >= 70.0 {
+        COLOR_WARNING
+    } else {
+        COLOR_GOOD
+    };
+
+    // 显示：进度条 + 百分比 + 当前使用量/窗口大小
+    format!(
+        "{}[{}{}{}]{} {:>5.1}% {}{}/{}{}",
+        color,
+        "█".repeat(filled),
+        COLOR_RESET,
+        "░".repeat(empty),
+        color,
+        usage_info.percentage,
+        COLOR_BOLD,
+        format_tokens(usage_info.total_tokens),
+        format_tokens(*window_size as f64),
+        COLOR_RESET
+    )
 }
 
 // 创建进度条可视化
@@ -226,6 +307,7 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|_| StatusInput {
             model: None,
             workspace: None,
+            context_window: None,
             _other: serde_json::json!({}),
         });
 
@@ -241,6 +323,11 @@ async fn main() -> Result<()> {
             .file_name()
             .map(|n| n.to_string_lossy().to_string()))
         .unwrap_or_else(|| "unknown".to_string());
+
+    // 计算上下文窗口使用量
+    let context_usage = input.context_window
+        .as_ref()
+        .and_then(|cw| calculate_context_usage(cw));
 
     // 查询使用量
     let (token_usage, time_usage) = get_usage_summary().await.unwrap_or((None, None));
@@ -276,6 +363,17 @@ async fn main() -> Result<()> {
             "🔸 ".to_string()
         };
         parts.push(format!("{}MCP: {}{}", label, bar, COLOR_RESET));
+    }
+
+    // 上下文窗口使用量进度条
+    if let Some(usage) = context_usage {
+        let bar = create_context_visual(&usage);
+        let label = if usage.0.percentage >= 90.0 {
+            format!("{}⚠{} ", COLOR_DANGER, COLOR_RESET)
+        } else {
+            "🪟 ".to_string()
+        };
+        parts.push(format!("{}Ctx: {}{}", label, bar, COLOR_RESET));
     }
 
     // 分隔符和输出
