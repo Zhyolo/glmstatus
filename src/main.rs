@@ -193,6 +193,30 @@ fn create_context_visual(info: &(UsageInfo, u64)) -> String {
     )
 }
 
+// 创建紧凑上下文窗口可视化（无进度条）
+fn create_context_visual_compact(info: &(UsageInfo, u64)) -> String {
+    let (usage_info, window_size) = info;
+
+    let color = if usage_info.percentage >= 90.0 {
+        COLOR_DANGER
+    } else if usage_info.percentage >= 70.0 {
+        COLOR_WARNING
+    } else {
+        COLOR_GOOD
+    };
+
+    // 显示：百分比 + 当前使用量/窗口大小（无进度条）
+    format!(
+        "{}{:>5.1}% {}{}/{}{}",
+        color,
+        usage_info.percentage,
+        COLOR_BOLD,
+        format_tokens(usage_info.total_tokens),
+        format_tokens(*window_size as f64),
+        COLOR_RESET
+    )
+}
+
 // 创建进度条可视化
 fn create_progress_visual(info: &UsageInfo) -> String {
     let width: usize = 15;
@@ -214,6 +238,27 @@ fn create_progress_visual(info: &UsageInfo) -> String {
         "█".repeat(filled),
         COLOR_RESET,
         "░".repeat(empty),
+        color,
+        info.percentage,
+        COLOR_BOLD,
+        format_tokens(info.total_tokens),
+        COLOR_RESET
+    )
+}
+
+// 创建紧凑进度条可视化（无进度条）
+fn create_progress_visual_compact(info: &UsageInfo) -> String {
+    let color = if info.percentage >= 90.0 {
+        COLOR_DANGER
+    } else if info.percentage >= 70.0 {
+        COLOR_WARNING
+    } else {
+        COLOR_GOOD
+    };
+
+    // 显示：百分比 + 当天总量（无进度条）
+    format!(
+        "{}{:>5.1}% {}{}{}",
         color,
         info.percentage,
         COLOR_BOLD,
@@ -316,6 +361,11 @@ async fn main() -> Result<()> {
         .and_then(|m| m.display_name)
         .unwrap_or_else(|| "Claude".to_string());
 
+    // 读取紧凑模式配置
+    let compact_mode = env::var("GLMSTATUS_COMPACT")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+
     // 获取当前目录名
     let dir_name = input.workspace
         .and_then(|w| w.current_dir)
@@ -345,7 +395,11 @@ async fn main() -> Result<()> {
 
     // Token 使用量进度条
     if let Some(usage) = token_usage {
-        let bar = create_progress_visual(&usage);
+        let bar = if compact_mode {
+            create_progress_visual_compact(&usage)
+        } else {
+            create_progress_visual(&usage)
+        };
         let label = if usage.percentage >= 90.0 {
             format!("{}⚠{} ", COLOR_DANGER, COLOR_RESET)
         } else {
@@ -356,7 +410,11 @@ async fn main() -> Result<()> {
 
     // MCP 使用量进度条
     if let Some(usage) = time_usage {
-        let bar = create_progress_visual(&usage);
+        let bar = if compact_mode {
+            create_progress_visual_compact(&usage)
+        } else {
+            create_progress_visual(&usage)
+        };
         let label = if usage.percentage >= 90.0 {
             format!("{}⚠{} ", COLOR_DANGER, COLOR_RESET)
         } else {
@@ -367,7 +425,11 @@ async fn main() -> Result<()> {
 
     // 上下文窗口使用量进度条
     if let Some(usage) = context_usage {
-        let bar = create_context_visual(&usage);
+        let bar = if compact_mode {
+            create_context_visual_compact(&usage)
+        } else {
+            create_context_visual(&usage)
+        };
         let label = if usage.0.percentage >= 90.0 {
             format!("{}⚠{} ", COLOR_DANGER, COLOR_RESET)
         } else {
